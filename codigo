@@ -1,0 +1,215 @@
+from pathlib import Path
+import pandas as pd
+import unicodedata
+
+
+class Processor:
+    def __init__(self, base_dir: str):
+        self.base = Path(base_dir)
+        self.base.mkdir(parents=True, exist_ok=True)
+        print(f"📂 Base configurada: {self.base}")
+
+    # ============================================================
+    # Utilitários
+    # ============================================================
+    def ler_planilha(self, nome: str) -> pd.DataFrame:
+        caminho = self.base / nome
+        if not caminho.exists():
+            print(f"⚠️ Planilha não encontrada: {nome}")
+            return pd.DataFrame()
+        try:
+            return pd.read_excel(caminho)
+        except Exception as e:
+            print(f"❌ Erro ao ler {nome}: {e}")
+            return pd.DataFrame()
+
+    # ============================================================
+    # Alunos e Responsáveis
+    # ============================================================
+    def processar_alunos(self):
+        print("👨‍🎓 Processando Alunos e Responsáveis...")
+
+        df_alunos = self.ler_planilha("Alunos.xlsx")
+        df_alunos_resp = self.ler_planilha("AlunosResponsaveis.xlsx")
+        df_resps = self.ler_planilha("Responsaveis.xlsx")
+        df_empresas = self.ler_planilha("AlunosEmpresas.xlsx")
+        df_situacoes = self.ler_planilha("SituacoesAlunos.xlsx")
+        df_situacoes_alunos = self.ler_planilha("AlunosPorSituacao.xlsx")
+        df_bairros = self.ler_planilha("Bairros.xlsx")
+        df_cidades = self.ler_planilha("Cidades.xlsx")
+        df_emails = self.ler_planilha("EmailsPessoas.xlsx")
+
+        # === Pai / Mãe ===
+        vinculos = pd.merge(df_alunos_resp, df_resps, on="ResponsavelID", how="left")
+        vinculos["Pai"] = vinculos.apply(lambda x: x["Nome"] if str(x["Sexo"]).upper() == "M" else None, axis=1)
+        vinculos["Mae"] = vinculos.apply(lambda x: x["Nome"] if str(x["Sexo"]).upper() == "F" else None, axis=1)
+        pais_maes = vinculos.groupby("AlunoID", as_index=False).agg({
+            "Pai": lambda x: next((v for v in x if pd.notna(v)), None),
+            "Mae": lambda x: next((v for v in x if pd.notna(v)), None)
+        })
+
+        df_final = pd.merge(df_alunos, pais_maes, on="AlunoID", how="left")
+
+        # === Status ===
+        emp_sit = pd.merge(df_empresas, df_situacoes_alunos, on="SituacaoAlunoID", how="left")
+        emp_sit = pd.merge(emp_sit, df_situacoes[["SituacaoAlunoID", "Descricao"]], on="SituacaoAlunoID", how="left")
+        emp_sit = emp_sit[["AlunoID", "Descricao"]].drop_duplicates(subset=["AlunoID"])
+        emp_sit.rename(columns={"Descricao": "Status"}, inplace=True)
+        df_final = pd.merge(df_final, emp_sit, on="AlunoID", how="left")
+
+        # === Bairro → Cidade ===
+        df_bairros = df_bairros.rename(columns={"Nome": "Nome_Bairro"})
+        df_cidades = df_cidades.rename(columns={"Nome": "Nome_Cidade"})
+        bairros_cidades = pd.merge(df_bairros, df_cidades, on="CidadeID", how="left")
+        if "BairroID" in df_final.columns:
+            df_final = pd.merge(df_final, bairros_cidades[["BairroID", "Nome_Bairro", "Nome_Cidade", "Estado"]], on="BairroID", how="left")
+            df_final.rename(columns={
+                "Nome_Bairro": "Bairro", "Nome_Cidade": "Cidade", "Estado": "Estado"
+            }, inplace=True)
+
+        # === E-mails ===
+        if "AlunoID" in df_emails.columns:
+            df_final = pd.merge(df_final, df_emails[["AlunoID", "Email"]], on="AlunoID", how="left")
+
+        # === Montagem ===
+        saida = Path("alunos_responsaveis.xlsx")
+        df_final.to_excel(saida, index=False)
+        print(f"✅ Gerado: {saida}")
+
+    # ============================================================
+    # Funcionários / Professores
+    # ============================================================
+    def processar_funcionarios(self):
+        print("👩‍🏫 Processando Funcionários e Professores...")
+        df_func = self.ler_planilha("Funcionarios.xlsx")
+        df_usuarios = self.ler_planilha("Usuarios.xlsx")
+        df_grupos = self.ler_planilha("GruposUsuarios.xlsx")
+        df_bairros = self.ler_planilha("Bairros.xlsx")
+        df_cidades = self.ler_planilha("Cidades.xlsx")
+        df_cargos = self.ler_planilha("Cargos.xlsx")
+        df_emails = self.ler_planilha("EmailsPessoas.xlsx")
+
+        # Bairro → Cidade
+        df_bairros = df_bairros.rename(columns={"Nome": "Nome_Bairro"})
+        df_cidades = df_cidades.rename(columns={"Nome": "Nome_Cidade"})
+        bairros_cidades = pd.merge(df_bairros, df_cidades, on="CidadeID", how="left")
+
+        df_func = pd.merge(df_func, bairros_cidades[["BairroID", "Nome_Bairro", "Nome_Cidade", "Estado"]],
+                           on="BairroID", how="left")
+        df_func.rename(columns={"Nome_Bairro": "Bairro", "Nome_Cidade": "Cidade"}, inplace=True)
+
+        # Cargo
+        if "CargoID" in df_func.columns and "CargoID" in df_cargos.columns:
+            df_func = pd.merge(df_func, df_cargos[["CargoID", "Descricao"]], on="CargoID", how="left")
+            df_func.rename(columns={"Descricao": "CargoDescricao"}, inplace=True)
+
+        # Grupo
+        if "GrupoUsuarioID" in df_func.columns and "GrupoUsuarioID" in df_grupos.columns:
+            df_func = pd.merge(df_func, df_grupos[["GrupoUsuarioID", "Nome"]],
+                               on="GrupoUsuarioID", how="left").rename(columns={"Nome": "Grupo"})
+
+        # Status
+        if "Ativo" in df_func.columns:
+            df_func["Status"] = df_func["Ativo"].apply(lambda x: "Ativo" if x == 1 else "Inativo")
+
+        # Exporta
+        saida = Path("professores_equipe.xlsx")
+        df_func.to_excel(saida, index=False)
+        print(f"✅ Gerado: {saida}")
+
+    # ============================================================
+    # Empresas / Clientes / Fornecedores
+    # ============================================================
+    def processar_empresas(self):
+        print("🏢 Processando Empresas, Clientes e Fornecedores...")
+        df_emp = self.ler_planilha("Empresas.xlsx")
+        df_cli = self.ler_planilha("ClienteEmpresas.xlsx")
+        df_bairros = self.ler_planilha("Bairros.xlsx")
+        df_cidades = self.ler_planilha("Cidades.xlsx")
+
+        df_bairros = df_bairros.rename(columns={"Nome": "Nome_Bairro"})
+        df_cidades = df_cidades.rename(columns={"Nome": "Nome_Cidade"})
+        bairros_cidades = pd.merge(df_bairros, df_cidades, on="CidadeID", how="left")[["BairroID", "Nome_Bairro", "Nome_Cidade", "Estado"]]
+
+        df_emp = pd.merge(df_emp, bairros_cidades, on="BairroID", how="left")
+        df_tipo = df_cli[["EmpresaID", "Cliente", "Fornecedor"]].copy()
+        df_emp = pd.merge(df_emp, df_tipo, on="EmpresaID", how="left")
+
+        def classificar(linha):
+            if linha["Cliente"] == 1 and linha["Fornecedor"] == 1:
+                return "Cliente e Fornecedor"
+            elif linha["Cliente"] == 1:
+                return "Cliente"
+            elif linha["Fornecedor"] == 1:
+                return "Fornecedor"
+            return "Outro"
+
+        df_emp["TipoFinal"] = df_emp.apply(classificar, axis=1)
+        saida = Path("empresas_clientes_fornecedores.xlsx")
+        df_emp.to_excel(saida, index=False)
+        print(f"✅ Gerado: {saida}")
+
+    # ============================================================
+    # Matrículas
+    # ============================================================
+    def processar_matriculas(self):
+        print("📘 Processando Matrículas...")
+        df_alunos = self.ler_planilha("Alunos.xlsx")
+        df_turmas = self.ler_planilha("Turmas.xlsx")
+        df_turma_alunos = self.ler_planilha("TurmaAlunos.xlsx")
+        df_cursos = self.ler_planilha("Cursos.xlsx")
+        df_ativos1 = self.ler_planilha("AlunosAtivosEdu.xlsx")
+        df_ativos2 = self.ler_planilha("AlunosAtivosEdu2.xlsx")
+
+        df_ativos = pd.concat([df_ativos1, df_ativos2], ignore_index=True)
+
+        df_matric = pd.merge(df_turma_alunos, df_alunos[["AlunoID", "Nome"]], on="AlunoID", how="left")
+        df_matric = pd.merge(df_matric, df_turmas.rename(columns={"Nome": "TurmaNome"}), on="TurmaID", how="left")
+        df_matric = pd.merge(df_matric, df_cursos.rename(columns={"Nome": "CursoNome"}), on="CursoID", how="left")
+
+        df_matric["DataMatricula"] = pd.to_datetime(df_matric["DataMatricula"], errors="coerce").dt.strftime("%d/%m/%Y")
+
+        saida = Path("matriculas.xlsx")
+        df_matric.to_excel(saida, index=False)
+        print(f"✅ Gerado: {saida}")
+
+    # ============================================================
+    # Financeiro
+    # ============================================================
+    def processar_financeiro(self):
+        print("💰 Processando Financeiro...")
+        df_alunos = self.ler_planilha("Alunos.xlsx")
+        df_turmas = self.ler_planilha("Turmas.xlsx")
+        df_cursos = self.ler_planilha("Cursos.xlsx")
+        df_contratos = self.ler_planilha("ContratosPlanos.xlsx")
+        df_contas = self.ler_planilha("ContasReceber.xlsx")
+        df_parcelas = self.ler_planilha("ContasReceberParcelas.xlsx")
+        df_tipos = self.ler_planilha("TiposRecebimentos.xlsx")
+
+        df_fin = pd.merge(df_parcelas, df_contas, on="ContaReceberID", how="left")
+        df_fin = pd.merge(df_fin, df_contratos, on="ContaReceberID", how="left")
+        df_fin = pd.merge(df_fin, df_turmas.rename(columns={"Nome": "TurmaNome"}), on="TurmaID", how="left")
+        df_fin = pd.merge(df_fin, df_cursos.rename(columns={"Nome": "CursoNome"}), on="CursoID", how="left")
+        df_fin = pd.merge(df_fin, df_alunos.rename(columns={"Nome": "AlunoNome"}), on="AlunoID", how="left")
+
+        df_fin = pd.merge(df_fin, df_tipos.rename(columns={"Descricao": "FormaPagamento"}), on="TipoRecebimentoID", how="left")
+
+        saida = Path("financeiro.xlsx")
+        df_fin.to_excel(saida, index=False)
+        print(f"✅ Gerado: {saida}")
+
+    # ============================================================
+    # Executar tudo
+    # ============================================================
+    def executar_tudo(self):
+        self.processar_alunos()
+        self.processar_funcionarios()
+        self.processar_empresas()
+        self.processar_matriculas()
+        self.processar_financeiro()
+
+
+if __name__ == "__main__":
+    base = r"caminho"
+    moriah = Processor(base)
+    moriah.executar_tudo()
